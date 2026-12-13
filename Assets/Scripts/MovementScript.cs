@@ -10,6 +10,7 @@ public class MovementScript : MonoBehaviour
     public Transform CameraAnchor;
     public TMP_Text spedometer;
     public LayerMask groundMask;
+    public LayerMask wallMask;
     public LayerMask obstructionMask;
     [Header("Movement")]
     public float speed; // regular speed
@@ -23,6 +24,9 @@ public class MovementScript : MonoBehaviour
     public float jumpHeight;
     public float coyoteTime = 0.15f;
     public float airStrafeFactor;
+    public float wallSlideSpeed;
+    public float wallClingDuration;
+    public float boostTimeMultiplier;
     [Header("Physics")]
     public float gravity;
     public float airControl;
@@ -46,6 +50,7 @@ public class MovementScript : MonoBehaviour
     private Vector3 moveDirection;
     private Vector3 slideDirection;
     private RaycastHit groundHit;
+    private Vector3 wallNormal;
     private bool isInputting;
     private bool isGrounded;
     private bool wasGrounded;
@@ -56,9 +61,14 @@ public class MovementScript : MonoBehaviour
     private bool isSliding;
     private bool slideBoostPending;
     private bool slideSpeedReached;
+    private bool isTouchingWall;
+    private bool isWallClinging;
     private int jumpCounter = 2;
     private float coyoteCounter;
-   
+    private float wallClingCounter;
+    private Vector3 storedWallMomentum;
+    private bool isWallDescending;
+
 
 
     private void Awake()
@@ -82,6 +92,7 @@ public class MovementScript : MonoBehaviour
         if (isGrounded && !wasGrounded) jumpCounter = 2;
 
         if (isForcedCrouching) UpdatePlayerHeight();
+        WallCling();
         ApplyGravity();
         ApplyFriction();
         ApplyAirDrag();
@@ -104,10 +115,61 @@ public class MovementScript : MonoBehaviour
 
 
         wasGrounded = isGrounded;
+        isTouchingWall = false;
+    }
+
+    private void OnCollisionEnter(Collision collision)
+    {
+        OnCollisionStay(collision);
+    }
+
+    private void OnCollisionStay(Collision collision)
+    {
+        if ((wallMask.value & (1 << collision.gameObject.layer)) == 0)
+            return;
+        foreach (ContactPoint contact in collision.contacts)
+        {
+            if (Mathf.Abs(contact.normal.y) < 0.2f)
+            {
+                isTouchingWall = true;
+                wallNormal = contact.normal;
+            }
+        }
+    }
+    private void WallCling()
+    {
+        bool wasWallClinging = isWallClinging;
+        isWallClinging = isTouchingWall && !isGrounded;
+        if (isWallClinging && !wasWallClinging)
+        {
+            wallClingCounter = wallClingDuration;
+            storedWallMomentum = rb.linearVelocity;
+            isWallDescending = false;
+
+            Debug.Log("Cling initiated: " + storedWallMomentum);
+        }
+        if (isWallClinging)
+        {
+            float timeMultiplier = isBoosting ? boostTimeMultiplier : 1f;
+
+            wallClingCounter -= Time.fixedDeltaTime * timeMultiplier;
+
+            if (wallClingCounter > 0f)
+            {
+                rb.linearVelocity = Vector3.zero;
+            }
+            else
+            {
+                isWallDescending = true;
+                rb.linearVelocity = Vector3.down * wallSlideSpeed * timeMultiplier;
+            }
+            rb.AddForce(-wallNormal * 2f, ForceMode.Acceleration);
+        }
     }
 
     private void ApplyGravity()
     {
+        if (isWallClinging) return;
         if (!isGrounded)
         {
             Vector3 gravityForce = Physics.gravity * gravity * rb.mass;
@@ -146,6 +208,7 @@ public class MovementScript : MonoBehaviour
 
     private void MovePlayer()
     {
+        if (isWallClinging) return;
         if (isSliding && isGrounded) return;
         moveDirection = orientor.forward * moveInput.y + orientor.right * moveInput.x; //For Future note, transform.forward represents the blue arrow, and transform.right represents the red arrow. The y axis or the green arrow is transform.up and we aren't touching that now.
 
@@ -183,6 +246,7 @@ public class MovementScript : MonoBehaviour
 
     private void AirStrafe()
     {
+        if (isWallClinging) return;
         if (!isInputting && !isGrounded && isMoving)
         {
             Vector3 horizontalVelocity = new Vector3(rb.linearVelocity.x, 0f, rb.linearVelocity.z);
@@ -276,13 +340,13 @@ public class MovementScript : MonoBehaviour
     {
         isForcedCrouching = !isSliding && !isCrouching && !CanStand();
         bool isLowered = isCrouching || isSliding || isForcedCrouching;
-        float newY = isLowered ? 0.05f : 0.5f;
+        float newHeight = isLowered ? crouchedHeight : standingHeight;
+        float newY = newHeight - standingHeight / 2f - 0.2f;
         CameraAnchor.localPosition = new Vector3(
             CameraAnchor.localPosition.x,
             newY,
             CameraAnchor.localPosition.z
         );
-        float newHeight = isLowered ? crouchedHeight : standingHeight;
         cc.height = newHeight;
         float centerY = isLowered ? -(standingHeight - crouchedHeight) / 2 : 0;
         cc.center = new Vector3(
